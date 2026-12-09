@@ -1,0 +1,55 @@
+name: Build Windows release
+on:
+  push:
+    branches: [main]
+    paths: ['ascli.py', 'requirements.txt', '.github/workflows/release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ascli-release
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Test source
+        run: python ascli.py --self-test
+      - name: Build single executable
+        run: python -m PyInstaller --noconfirm --clean --onefile --console --name ASCLI-Media --collect-all imageio_ffmpeg ascli.py
+      - name: Test packaged executable
+        run: |
+          & .\dist\ASCLI-Media.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate notices
+        run: |
+          python -c "import importlib.metadata as m; print('\n'.join(str((d.metadata['Name'],d.version,d.metadata.get('License'),d.metadata.get_all('Project-URL'))) for d in m.distributions()))" | Out-File -Encoding utf8 dist\DEPENDENCIES.txt
+          python -c "import imageio_ffmpeg,subprocess; subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-version'],check=True)" | Out-File -Append -Encoding utf8 dist\DEPENDENCIES.txt
+          @'
+          FFmpeg source: https://ffmpeg.org/download.html
+          FFmpeg Windows builds: https://github.com/BtbN/FFmpeg-Builds
+          imageio-ffmpeg: https://github.com/imageio/imageio-ffmpeg
+          pygame: https://github.com/pygame/pygame
+          Pillow: https://github.com/python-pillow/Pillow
+          PyInstaller: https://github.com/pyinstaller/pyinstaller
+          Python: https://www.python.org/downloads/source/
+          '@ | Out-File -Append -Encoding utf8 dist\DEPENDENCIES.txt
+          Get-FileHash dist\ASCLI-Media.exe -Algorithm SHA256 | Format-List | Out-File dist\SHA256.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v2.0.0 *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create v2.0.0 dist/ASCLI-Media.exe dist/DEPENDENCIES.txt dist/SHA256.txt --target "$env:GITHUB_SHA" --title "ASCLI Media v2.0.0" --notes "Full RGB ASCII, custom resolution and characters, synchronized audio, audio waveforms and playback controls. Source and packaged smoke tests run before publication."
+          } else {
+            Write-Host "Release already exists; refusing to replace published version."
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
