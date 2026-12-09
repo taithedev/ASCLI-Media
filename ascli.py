@@ -14,7 +14,7 @@ import pygame
 import imageio_ffmpeg
 from PIL import Image, ImageOps
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 RAMP = " .:-=+*#%@"
 ESC = "\x1b["
 FF = imageio_ffmpeg.get_ffmpeg_exe()
@@ -50,11 +50,11 @@ def number(label, default, low, high, cast=int):
         try:
             s = input(f"{label} [{default}]: ").strip()
             v = cast(s) if s else default
-            if low <= v <= high:
+            if low <= v and (high is None or v <= high):
                 return v
         except ValueError:
             pass
-        print(f"Enter a number between {low} and {high}.")
+        print(f"Enter a number of at least {low}." if high is None else f"Enter a number between {low} and {high}.")
 
 def choose(label, options, default):
     while True:
@@ -63,7 +63,7 @@ def choose(label, options, default):
             return v
 
 def settings():
-    res = number("Res - maximum character cells", 6000, 16, 1000000)
+    res = number("Res - requested character cells", 6000, 16, None)
     mode = choose("Render mode", ["rgb", "mono", "dots", "blocks"], "rgb")
     ramp = RAMP
     if mode != "blocks":
@@ -271,7 +271,209 @@ def playback(path,opt):
                 pygame.mixer.music.unload()
                 pygame.mixer.quit()
 
+
+def fit_size(w,h,vw,vh):
+    if min(w,h,vw,vh)<1:
+        raise ValueError("Invalid display size")
+    if vw*h <= vh*w:
+        return vw,max(1,vw*h//w)
+    return max(1,vh*w//h),vh
+
+def dot_grid(w,h,vw,vh,budget=None):
+    fw,fh=fit_size(w,h,vw,vh)
+    if budget is None or budget>=fw*fh:
+        return fw,fh
+    budget=max(1,budget)
+    step=math.isqrt((fw*fh+budget-1)//budget)
+    step=max(1,step)
+    while max(1,fw//step)*max(1,fh//step)>budget:
+        step+=1
+    return max(1,fw//step),max(1,fh//step)
+
+def dot_mask(w,h,step):
+    mask=pygame.Surface((w,h))
+    mask.fill((0,0,0))
+    if step<=2:
+        mask.fill((255,255,255))
+        return mask
+    tile=pygame.Surface((step,step))
+    tile.fill((0,0,0))
+    pygame.draw.circle(tile,(255,255,255),(step//2,step//2),max(1,(step-1)//2))
+    mask.blit(tile,(0,0))
+    x=step
+    while x<w:
+        mask.blit(mask,(x,0),(0,0,min(x,w-x),min(step,h)))
+        x*=2
+    y=step
+    while y<h:
+        mask.blit(mask,(0,y),(0,0,w,min(y,h-y)))
+        y*=2
+    return mask
+
+def dot_surface(frame,w,h,vw,vh,mask_cache):
+    source=pygame.image.frombuffer(frame,(w,h),"RGB")
+    fw,fh=fit_size(w,h,vw,vh)
+    step=min(fw//w,fh//h)
+    if step<1:
+        return pygame.transform.smoothscale(source,(fw,fh))
+    dw,dh=w*step,h*step
+    result=pygame.transform.scale(source,(dw,dh))
+    if step>2:
+        tag=(dw,dh,step)
+        if tag not in mask_cache:
+            mask_cache.clear()
+            mask_cache[tag]=dot_mask(dw,dh,step)
+        result.blit(mask_cache[tag],(0,0),special_flags=pygame.BLEND_RGB_MULT)
+    return result
+
+def dot_view(path,auto=True):
+    try:
+        with Image.open(path) as im:
+            is_still=getattr(im,"n_frames",1)==1
+            if is_still:
+                still_image=ImageOps.exif_transpose(im).convert("RGBA")
+                bg=Image.new("RGBA",still_image.size,(0,0,0,255))
+                bg.alpha_composite(still_image)
+                still_image=bg.convert("RGB")
+                iw,ih=still_image.size
+    except (OSError,ValueError):
+        is_still=False
+    if not is_still:
+        video,audio,iw,ih,duration=probe(path)
+    else:
+        video,audio,duration=True,False,0
+    budget=None if auto else number("Requested dots (no fixed maximum)",250000,1,None)
+    fps=30 if auto else number("FPS",30,1,60)
+    pygame.display.init()
+    pygame.font.init()
+    desk=pygame.display.get_desktop_sizes()[0]
+    initial=(max(320,int(desk[0]*.9)),max(240,int(desk[1]*.9)))
+    screen=pygame.display.set_mode(initial,pygame.RESIZABLE)
+    pygame.display.set_caption("ASCLI Media "+VERSION+" | "+("Auto" if auto else "Manual")+" dots")
+    w,h=dot_grid(iw,ih,*desk,budget)
+    print(f"Requested: {'Auto' if auto else format(budget,',')} | Render grid: {w:,} x {h:,} ({w*h:,} dots)")
+    print("Space pause | M mute | +/- volume | F11 fullscreen | Esc quit")
+    if is_still:
+        first=still_image.resize((w,h),Image.Resampling.LANCZOS).tobytes()
+    else:
+        first=None
+    cache={}
+    font=pygame.font.Font(None,24)
+    clock=pygame.time.Clock()
+    p=None
+    loaded=False
+    fullscreen=False
+    volume=.8
+    muted=False
+    paused=False
+    start=0
+    pause_at=0
+    frame=first
+    index=0
+    done=is_still
+    with tempfile.TemporaryDirectory(prefix="ascli-dots-") as td:
+        try:
+            if audio:
+                wav=Path(td)/"audio.wav"
+                print("Preparing audio...")
+                audio_file(path,wav)
+                pygame.mixer.init(frequency=44100,size=-16,channels=2,buffer=1024)
+                pygame.mixer.music.load(str(wav))
+                loaded=True
+                pygame.mixer.music.set_volume(volume)
+            if not is_still:
+                p=subprocess.Popen(cmd(frame_args(path,video,w,h,fps)),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=FLAGS)
+                frame=read_frame(p.stdout,w*h*3)
+                if frame is None:
+                    raise RuntimeError("Decoder produced no frames.")
+                if loaded:
+                    pygame.mixer.music.play()
+            start=time.monotonic()
+            running=True
+            while running:
+                for event in pygame.event.get():
+                    if event.type==pygame.QUIT:
+                        running=False
+                    elif event.type==pygame.KEYDOWN:
+                        if event.key in (pygame.K_ESCAPE,pygame.K_q):
+                            running=False
+                        elif event.key==pygame.K_F11:
+                            fullscreen=not fullscreen
+                            screen=pygame.display.set_mode(desk if fullscreen else initial,pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE)
+                        elif event.key==pygame.K_SPACE and not done:
+                            paused=not paused
+                            if paused:
+                                pause_at=time.monotonic()
+                                if loaded: pygame.mixer.music.pause()
+                            else:
+                                start+=time.monotonic()-pause_at
+                                if loaded: pygame.mixer.music.unpause()
+                        elif event.key==pygame.K_m:
+                            muted=not muted
+                        elif event.key in (pygame.K_PLUS,pygame.K_EQUALS,pygame.K_KP_PLUS,pygame.K_MINUS,pygame.K_KP_MINUS):
+                            volume=max(0,min(1,volume+(-.05 if event.key in (pygame.K_MINUS,pygame.K_KP_MINUS) else .05)))
+                        if loaded:
+                            pygame.mixer.music.set_volume(0 if muted else volume)
+                if not running:
+                    break
+                if not paused and not done:
+                    target=int((time.monotonic()-start)*fps)
+                    while index<target:
+                        nxt=read_frame(p.stdout,w*h*3)
+                        if nxt is None:
+                            done=True
+                            if p.wait()!=0:
+                                raise RuntimeError("Video decoder failed during playback.")
+                            break
+                        frame=nxt
+                        index+=1
+                        if index%8==0:
+                            break
+                sw,sh=screen.get_size()
+                image=dot_surface(frame,w,h,sw,sh,cache)
+                screen.fill((0,0,0))
+                screen.blit(image,image.get_rect(center=(sw//2,sh//2)))
+                label=font.render(f"{w*h:,} samples | {'AUTO' if auto else 'MANUAL'} | {'Finished' if done and not is_still else 'Paused' if paused else 'F11 fullscreen'}",True,(220,220,220),(0,0,0))
+                screen.blit(label,(8,8))
+                pygame.display.flip()
+                clock.tick(fps if not done else 20)
+        finally:
+            if p is not None:
+                if p.poll() is None:
+                    p.terminate()
+                    try: p.wait(timeout=3)
+                    except subprocess.TimeoutExpired: p.kill(); p.wait()
+                p.stdout.close()
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                if loaded: pygame.mixer.music.unload()
+                pygame.mixer.quit()
+            pygame.display.quit()
+            pygame.font.quit()
+
+def test_dots():
+    assert dot_grid(1920,1080,1920,1080)==(1920,1080)
+    assert dot_grid(3840,2160,3840,2160,100000000)==(3840,2160)
+    dw,dh=dot_grid(1920,1080,1920,1080,10000)
+    assert 0<dw*dh<=10000
+    assert dot_grid(1920,1080,1920,1080,1)==(1,1)
+    os.environ["SDL_VIDEODRIVER"]="dummy"
+    pygame.display.init()
+    try:
+        pygame.display.set_mode((64,48))
+        frame=bytes([255,0,0,0,255,0])
+        result=dot_surface(frame,2,1,8,4,{})
+        assert result.get_size()==(8,4)
+        assert result.get_at((2,2))[:3]==(255,0,0)
+        assert result.get_at((6,2))[:3]==(0,255,0)
+        assert result.get_at((0,0))[:3]==(0,0,0)
+        result=dot_surface(frame,2,1,2,1,{})
+        assert result.get_at((1,0))[:3]==(0,255,0)
+    finally:
+        pygame.display.quit()
+
 def self_test():
+    test_dots()
     opt=dict(res=1000,mode="rgb",ramp=" .#",bright=1.0,contrast=1.0,fps=10,volume=0.2,loop=False)
     assert dimensions(1920,1080,1000,False)[0]*dimensions(1920,1080,1000,False)[1]<=1000
     assert render(bytes([0,0,0,255,255,255]),2,1,opt,False)==" #"
@@ -314,9 +516,13 @@ def main():
             print("File not found.")
             continue
         try:
-            opt=settings()
-            if not still(Path(path),opt):
-                playback(Path(path),opt)
+            mode=choose("Mode",["auto","manual","terminal"],"auto")
+            if mode in ("auto","manual"):
+                dot_view(Path(path),mode=="auto")
+            else:
+                opt=settings()
+                if not still(Path(path),opt):
+                    playback(Path(path),opt)
         except KeyboardInterrupt:
             print("\nStopped.")
         except Exception as e:

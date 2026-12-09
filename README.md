@@ -1,13 +1,17 @@
-# ASCLI Media v2.0.0 — By Zuzify
+# ASCLI Media v2.1.0 — By Zuzify
 
-A Windows x64 console app for turning local images and videos into colorful text, with synchronized audio playback and audio-only waveforms.
+A Windows x64 dot-video player and console app for turning local images and videos into colorful text, with synchronized audio playback and audio-only waveforms.
 
 ## Download
 Open [GitHub Releases](https://github.com/taithedev/ASCLI-Media/releases) and download ASCLI-Media.exe once a successful build is published. No separate Python installation is required for the packaged build.
 
 ## Features
 - RGB truecolor, monochrome, dot and solid-block modes; custom ASCII character ramp.
-- Res is the maximum number of character cells (16–1,000,000). Live output fits your terminal; still-image text export uses the full requested budget where aspect ratio permits.
+- Auto mode (default): drop a local video or photo, press Enter and view a full-color, aspect-correct preview at the maximum addressable desktop sampling density. Individual dots converge into a normal-looking image at one pixel per sample.
+- Manual mode: enter any positive requested dot count; no fixed software cap. The live renderer uses as many samples as the screen can physically display, so requests above screen capacity do not create additional visible detail. A 1080p screen supports up to 2,073,600 samples, a 4K screen up to 8,294,400.
+- Res in terminal mode no longer has a fixed maximum; live output still fits the terminal, and full-resolution text exports are limited by available RAM and disk.
+- Graphical mode: F11 fullscreen, Space pause, M mute, +/- volume, Esc or Q quit. The preview remains on the final frame. Auto uses 30 FPS; manual mode allows 1–60 FPS.
+- Very high resolution or slow hardware may cause dropped frames. Auto maximizes display density, not source detail; it cannot recover detail missing in the original video.
 - Adjustable FPS (1–60), brightness, contrast, volume and looping.
 - FFmpeg video and audio decoding, audio-only waveform mode, animated media, image text exports.
 - SPACE pause/resume, Q or Esc quit playback, M mute, + and - volume.
