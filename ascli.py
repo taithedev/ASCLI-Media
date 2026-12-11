@@ -14,7 +14,7 @@ import pygame
 import imageio_ffmpeg
 from PIL import Image, ImageOps
 
-VERSION = "2.1.0"
+VERSION = "3.0.0"
 RAMP = " .:-=+*#%@"
 ESC = "\x1b["
 FF = imageio_ffmpeg.get_ffmpeg_exe()
@@ -503,10 +503,16 @@ def self_test():
 def main():
     if "--self-test" in sys.argv:
         self_test()
+        from studio.presets import self_test as studio_test
+        studio_test()
         return
     terminal()
+    from studio.launcher import launch
+    if "--legacy" not in sys.argv:
+        launch(sys.modules[__name__])
+        return
     print(f"{ESC}38;2;100;220;255mASCLI MEDIA {VERSION}{ESC}0m | By Zuzify")
-    pending = sys.argv[1] if len(sys.argv)>1 else ""
+    pending = next((x for x in sys.argv[1:] if not x.startswith("--")), "")
     while True:
         path = pending or input("\nDrop a photo, video or audio file here (Q to exit): ").strip().strip('"')
         pending=""

@@ -1,3 +1,17 @@
+# ASCLI Media Studio 3.0
+
+A customizable local media studio by Zuzify. Play images, video and audio as dots, pixels, or ASCII glyphs; customize density, color, character ramps and speed. Includes a seekable timeline, clickable volume, fullscreen, file queue and image/text export.
+
+[Studio guide and keyboard shortcuts](docs/STUDIO.md)
+
+```sh
+python -m pip install -r requirements.txt
+python ascli.py
+python ascli.py --self-test
+```
+
+## Previous release documentation
+
 # ASCLI Media v2.1.0 — By Zuzify
 
 A Windows x64 dot-video player and console app for turning local images and videos into colorful text, with synchronized audio playback and audio-only waveforms.

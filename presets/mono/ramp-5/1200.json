@@ -1,0 +1,8 @@
+{
+  "id": 264,
+  "name": "mono / ramp 5 / 1200",
+  "ramp": " .+*X#",
+  "palette": "mono",
+  "budget": 1200,
+  "style": "glyphs"
+}
