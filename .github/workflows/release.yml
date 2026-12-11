@@ -1,8 +1,8 @@
 name: Build Windows release
 on:
   push:
-    branches: [main]
-    paths: ['ascli.py', 'requirements.txt', '.github/workflows/release.yml']
+    branches: [main, studio-v3]
+    paths: ['ascli.py', 'studio/**', 'presets/**', 'requirements.txt', '.github/workflows/release.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -22,6 +22,8 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Test source
         run: python ascli.py --self-test
+      - name: Verify preset files
+        run: python -m unittest discover -s tests
       - name: Build single executable
         run: python -m PyInstaller --noconfirm --clean --onefile --console --name ASCLI-Media --collect-all imageio_ffmpeg ascli.py
       - name: Test packaged executable
@@ -42,13 +44,18 @@ jobs:
           Python: https://www.python.org/downloads/source/
           '@ | Out-File -Append -Encoding utf8 dist\DEPENDENCIES.txt
           Get-FileHash dist\ASCLI-Media.exe -Algorithm SHA256 | Format-List | Out-File dist\SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ASCLI-Media-Windows
+          path: dist/
       - name: Publish release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v2.1.0 *> $null
+          gh release view v3.0.0 *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create v2.1.0 dist/ASCLI-Media.exe dist/DEPENDENCIES.txt dist/SHA256.txt --target "$env:GITHUB_SHA" --title "ASCLI Media v2.1.0" --notes "Auto pixel-density video mode, uncapped manual dot requests, full-color graphical playback, fullscreen and original terminal ASCII controls. Source and packaged smoke tests run before publication."
+            gh release create v3.0.0 dist/ASCLI-Media.exe dist/DEPENDENCIES.txt dist/SHA256.txt --target "$env:GITHUB_SHA" --title "ASCLI Media v3.0.0" --notes "Media Studio with seekable timeline, volume controls, fullscreen, 512 presets, queue, still-image and audio playback, ASCII and PNG export, and retained legacy terminal mode."
           } else {
             Write-Host "Release already exists; refusing to replace published version."
           }
