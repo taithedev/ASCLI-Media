@@ -1,0 +1,8 @@
+{
+  "id": 276,
+  "name": "amber / ramp 5 / 25000",
+  "ramp": " .+*X#",
+  "palette": "amber",
+  "budget": 25000,
+  "style": "glyphs"
+}

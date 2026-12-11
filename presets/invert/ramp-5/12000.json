@@ -1,0 +1,8 @@
+{
+  "id": 315,
+  "name": "invert / ramp 5 / 12000",
+  "ramp": " .+*X#",
+  "palette": "invert",
+  "budget": 12000,
+  "style": "glyphs"
+}

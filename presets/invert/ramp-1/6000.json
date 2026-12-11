@@ -1,0 +1,8 @@
+{
+  "id": 58,
+  "name": "invert / ramp 1 / 6000",
+  "ramp": " .:-=+*#%@",
+  "palette": "invert",
+  "budget": 6000,
+  "style": "dots"
+}
