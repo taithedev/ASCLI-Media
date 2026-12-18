@@ -8,13 +8,14 @@ import tempfile
 import subprocess
 import ctypes
 from pathlib import Path
+from dataclasses import dataclass
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 import imageio_ffmpeg
 from PIL import Image, ImageOps
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 RAMP = " .:-=+*#%@"
 ESC = "\x1b["
 FF = imageio_ffmpeg.get_ffmpeg_exe()
@@ -290,51 +291,217 @@ def dot_grid(w,h,vw,vh,budget=None):
         step+=1
     return max(1,fw//step),max(1,fh//step)
 
-def dot_mask(w,h,step):
-    mask=pygame.Surface((w,h))
+PALETTES = ("source", "mono", "ice", "amber")
+TINTS = {"ice": (104, 201, 255), "amber": (255, 174, 72)}
+
+
+@dataclass
+class DotStyle:
+    size: int = 90
+    palette: str = "source"
+    angle: int = 0
+    spin: bool = False
+    shaped: bool = False
+
+
+def dot_mask(w,h,step,style,phase):
+    mask=pygame.Surface((w,h),depth=32)
     mask.fill((0,0,0))
-    if step<=2:
-        mask.fill((255,255,255))
-        return mask
-    tile=pygame.Surface((step,step))
+    # Four phase-offset marks repeat in a tile: the media and dot grid stay put.
+    tile=pygame.Surface((step*2,step*2),depth=32)
     tile.fill((0,0,0))
-    pygame.draw.circle(tile,(255,255,255),(step//2,step//2),max(1,(step-1)//2))
+    for j in range(4):
+        radius=(step-1)*max(10,style.size)/200
+        cx=(j%2)*step+(step-1)/2
+        cy=(j//2)*step+(step-1)/2
+        theta=math.radians(style.angle if not style.spin else style.angle+(phase if j%2==0 else -phase)+j*45)
+        a,b=math.cos(theta),math.sin(theta)
+        points=[]
+        for k in range(24):
+            t=k*math.tau/24
+            x,y=radius*math.cos(t),radius*(.54 if style.shaped else 1)*math.sin(t)
+            points.append((round(cx+a*x-b*y),round(cy+b*x+a*y)))
+        pygame.draw.polygon(tile,(255,255,255),points)
+    n=step*2
     mask.blit(tile,(0,0))
-    x=step
+    x=n
     while x<w:
-        mask.blit(mask,(x,0),(0,0,min(x,w-x),min(step,h)))
+        mask.blit(mask,(x,0),(0,0,min(x,w-x),min(n,h)))
         x*=2
-    y=step
+    y=n
     while y<h:
         mask.blit(mask,(0,y),(0,0,w,min(y,h-y)))
         y*=2
     return mask
 
-def dot_surface(frame,w,h,vw,vh,mask_cache):
+
+def draw_dots(source,w,h,step,style,seconds,cache):
+    if style.palette!="source":
+        source=pygame.transform.grayscale(source)
+        if style.palette in TINTS:
+            source.fill(TINTS[style.palette],special_flags=pygame.BLEND_RGB_MULT)
+    dw,dh=w*step,h*step
+    result=pygame.transform.scale(source,(dw,dh)) if step>1 else source.copy()
+    if step>2:
+        phase=int(seconds*24)%24*15 if style.spin else 0
+        tag=(dw,dh,step,style.size,style.angle,style.spin,style.shaped,phase)
+        if tag not in cache:
+            cache.clear()
+            cache[tag]=dot_mask(dw,dh,step,style,phase)
+        result.blit(cache[tag],(0,0),special_flags=pygame.BLEND_RGB_MULT)
+    return result
+
+
+def dot_surface(frame,w,h,vw,vh,mask_cache,style=None,seconds=0,budget=None):
+    style=style or DotStyle()
     source=pygame.image.frombuffer(frame,(w,h),"RGB")
     fw,fh=fit_size(w,h,vw,vh)
-    step=min(fw//w,fh//h)
-    if step<1:
-        return pygame.transform.smoothscale(source,(fw,fh))
-    dw,dh=w*step,h*step
-    result=pygame.transform.scale(source,(dw,dh))
-    if step>2:
-        tag=(dw,dh,step)
-        if tag not in mask_cache:
-            mask_cache.clear()
-            mask_cache[tag]=dot_mask(dw,dh,step)
-        result.blit(mask_cache[tag],(0,0),special_flags=pygame.BLEND_RGB_MULT)
-    return result
+    dw,dh=dot_grid(w,h,fw,fh,budget)
+    step=max(1,min(fw//dw,fh//dh))
+    if (dw,dh)!=(w,h):
+        source=pygame.transform.smoothscale(source,(dw,dh))
+    return draw_dots(source,dw,dh,step,style,seconds,mask_cache)
+
+
+def rgba_on_black(source):
+    source=ImageOps.exif_transpose(source).convert("RGBA")
+    background=Image.new("RGBA",source.size,(0,0,0,255))
+    background.alpha_composite(source)
+    return background.convert("RGB")
+
+
+def export_layout(w,h,columns,pitch,available=None):
+    rows=max(1,(columns*h+w//2)//w)
+    width,height=columns*pitch,rows*pitch
+    # SDL takes signed int dimensions and pitch; protect the conversion before allocating.
+    if width>536870911 or height>2147483647:
+        raise ValueError("This image exceeds the renderer's addressable dimensions.")
+    if available is not None and (32*width*height+16*columns*rows)>available*3//4:
+        raise ValueError("Not enough available memory for that render. Reduce columns or cell size.")
+    return columns,rows,width,height
+
+
+def available_memory():
+    if os.name=="nt":
+        class Status(ctypes.Structure):
+            _fields_=[("length",ctypes.c_ulong),("load",ctypes.c_ulong)]+[(key,ctypes.c_ulonglong) for key in
+                ("total","available","page_total","page_available","virtual_total","virtual_available","extended")]
+        info=Status()
+        info.length=ctypes.sizeof(info)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+            return int(info.available)
+    else:
+        values=[]
+        try:
+            values.append(os.sysconf("SC_AVPHYS_PAGES")*os.sysconf("SC_PAGE_SIZE"))
+        except (OSError,ValueError,AttributeError):
+            pass
+        try:
+            limit=Path("/sys/fs/cgroup/memory.max").read_text().strip()
+            if limit!="max":
+                values.append(max(0,int(limit)-int(Path("/sys/fs/cgroup/memory.current").read_text())))
+        except (OSError,ValueError):
+            pass
+        if values:
+            return min(values)
+
+
+def export_dots(path):
+    still_file=False
+    try:
+        with Image.open(path) as im:
+            still_file=getattr(im,"n_frames",1)==1
+            if still_file:
+                still_image=rgba_on_black(im)
+                iw,ih=still_image.size
+    except (OSError,ValueError):
+        pass
+    if not still_file:
+        video,audio,iw,ih,duration=probe(path)
+    columns=number("Dot columns (no fixed maximum)", min(iw,1920), 1,None)
+    pitch=number("Cell size in output pixels", 1,1,None)
+    style=DotStyle(size=number("Dot diameter %",90,10,100),
+        palette=choose("Color palette",list(PALETTES),"source"),
+        angle=number("Dot angle",0,0,359))
+    style.spin=not still_file and choose("Spin individual dots",["y","n"],"n")=="y"
+    style.shaped=bool(style.angle or style.spin)
+    cols,rows,ow,oh=export_layout(iw,ih,columns,pitch,available_memory())
+    ext=".png" if still_file else ".mp4"
+    target=Path(input(f"Output path [{path.stem}-dots{ext}]: ").strip().strip('"') or str(path.with_name(path.stem+"-dots"+ext)))
+    if target.suffix.lower()!=ext:
+        raise ValueError(f"Choose a {ext} output path.")
+    if target.exists():
+        raise FileExistsError("That output already exists. Choose another name.")
+    print(f"Exporting {cols:,} × {rows:,} ({cols*rows:,} samples) as {ow:,} × {oh:,} pixels")
+    with tempfile.TemporaryDirectory(prefix=".ascli-export-",dir=target.parent) as td:
+        out=Path(td)/("render"+ext)
+        if still_file:
+            rgba=still_image.resize((cols,rows),Image.Resampling.LANCZOS)
+            source=pygame.image.frombuffer(rgba.tobytes(),(cols,rows),"RGB")
+            pygame.image.save(draw_dots(source,cols,rows,pitch,style,0,{}),str(out))
+        else:
+            fps=number("Export FPS",30,1,60)
+            encode_video(path,out,video,audio,cols,rows,pitch,fps,style)
+        # Open exclusively so another process cannot silently replace an existing file.
+        with out.open("rb") as source, target.open("xb") as dest:
+            try:
+                shutil.copyfileobj(source,dest)
+                dest.flush()
+            except BaseException:
+                dest.close()
+                target.unlink(missing_ok=True)
+                raise
+    print(f"Saved {target.resolve()}")
+
+
+def encode_video(path,out,video,audio,cols,rows,pitch,fps,style):
+    width,height=cols*pitch,rows*pitch
+    args=["-loglevel","error","-y","-f","rawvideo","-pixel_format","rgb24",
+          "-video_size",f"{width}x{height}","-framerate",str(fps),"-i","pipe:0"]
+    if audio:
+        args+=["-i",str(path),"-map","0:v:0","-map","1:a:0","-c:a","aac","-shortest"]
+    else:
+        args+=["-map","0:v:0"]
+    args+=["-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2","-c:v","libx264","-preset","fast",
+           "-crf","15","-pix_fmt","yuv420p","-movflags","+faststart",str(out)]
+    cache={}
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(cmd(frame_args(path,video,cols,rows,fps)),stdout=subprocess.PIPE,
+                              stderr=errors,creationflags=FLAGS) as reader:
+            with subprocess.Popen(cmd(args),stdin=subprocess.PIPE,stderr=errors,creationflags=FLAGS) as writer:
+                count=0
+                try:
+                    while True:
+                        frame=read_frame(reader.stdout,cols*rows*3)
+                        if frame is None:
+                            break
+                        source=pygame.image.frombuffer(frame,(cols,rows),"RGB")
+                        image=draw_dots(source,cols,rows,pitch,style,count/fps,cache)
+                        writer.stdin.write(pygame.image.tobytes(image,"RGB"))
+                        count+=1
+                    writer.stdin.close()
+                    if reader.wait() or writer.wait() or not count:
+                        raise RuntimeError("No complete video export was produced.")
+                except (BrokenPipeError,RuntimeError):
+                    errors.seek(0)
+                    details=errors.read(4096).decode("utf-8","replace").strip()
+                    # Context exit may close an input pipe which already failed.
+                    try:
+                        writer.stdin.close()
+                    except BrokenPipeError:
+                        pass
+                    raise RuntimeError(details or "FFmpeg could not encode this export.") from None
+                finally:
+                    for process in (reader,writer):
+                        if process.poll() is None:
+                            process.terminate()
 
 def dot_view(path,auto=True):
     try:
         with Image.open(path) as im:
             is_still=getattr(im,"n_frames",1)==1
             if is_still:
-                still_image=ImageOps.exif_transpose(im).convert("RGBA")
-                bg=Image.new("RGBA",still_image.size,(0,0,0,255))
-                bg.alpha_composite(still_image)
-                still_image=bg.convert("RGB")
+                still_image=rgba_on_black(im)
                 iw,ih=still_image.size
     except (OSError,ValueError):
         is_still=False
@@ -350,14 +517,18 @@ def dot_view(path,auto=True):
     initial=(max(320,int(desk[0]*.9)),max(240,int(desk[1]*.9)))
     screen=pygame.display.set_mode(initial,pygame.RESIZABLE)
     pygame.display.set_caption("ASCLI Media "+VERSION+" | "+("Auto" if auto else "Manual")+" dots")
-    w,h=dot_grid(iw,ih,*desk,budget)
-    print(f"Requested: {'Auto' if auto else format(budget,',')} | Render grid: {w:,} x {h:,} ({w*h:,} dots)")
+    w,h=fit_size(iw,ih,*desk)
+    live_w,live_h=dot_grid(w,h,*screen.get_size(),budget)
+    print(f"Requested: {'Auto' if auto else format(budget,',')} | Visible grid: {live_w:,} x {live_h:,} ({live_w*live_h:,} dots)")
     print("Space pause | M mute | +/- volume | F11 fullscreen | Esc quit")
+    print("Left/Right density | Up/Down dot size | C color | [ / ] angle | R spin | D reset")
     if is_still:
         first=still_image.resize((w,h),Image.Resampling.LANCZOS).tobytes()
     else:
         first=None
     cache={}
+    style=DotStyle()
+    live_budget=budget
     font=pygame.font.Font(None,24)
     clock=pygame.time.Clock()
     p=None
@@ -376,11 +547,15 @@ def dot_view(path,auto=True):
             if audio:
                 wav=Path(td)/"audio.wav"
                 print("Preparing audio...")
-                audio_file(path,wav)
-                pygame.mixer.init(frequency=44100,size=-16,channels=2,buffer=1024)
-                pygame.mixer.music.load(str(wav))
-                loaded=True
-                pygame.mixer.music.set_volume(volume)
+                try:
+                    audio_file(path,wav)
+                    pygame.mixer.init(frequency=44100,size=-16,channels=2,buffer=1024)
+                    pygame.mixer.music.load(str(wav))
+                    pygame.mixer.music.set_volume(volume)
+                    loaded=True
+                except (RuntimeError,OSError,pygame.error) as exc:
+                    print(f"Audio unavailable; continuing silently: {exc}")
+                    pygame.mixer.quit()
             if not is_still:
                 p=subprocess.Popen(cmd(frame_args(path,video,w,h,fps)),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=FLAGS)
                 frame=read_frame(p.stdout,w*h*3)
@@ -390,6 +565,8 @@ def dot_view(path,auto=True):
                     pygame.mixer.music.play()
             start=time.monotonic()
             running=True
+            prior_key=None
+            image=None
             while running:
                 for event in pygame.event.get():
                     if event.type==pygame.QUIT:
@@ -408,6 +585,27 @@ def dot_view(path,auto=True):
                             else:
                                 start+=time.monotonic()-pause_at
                                 if loaded: pygame.mixer.music.unpause()
+                        elif event.key in (pygame.K_LEFT,pygame.K_RIGHT):
+                            full=math.prod(fit_size(w,h,*screen.get_size()))
+                            current=min(full,live_budget if live_budget is not None else full)
+                            live_budget=max(1,current//2) if event.key==pygame.K_LEFT else min(full,current*2)
+                        elif event.key in (pygame.K_UP,pygame.K_DOWN):
+                            style.size=max(10,min(100,style.size+(5 if event.key==pygame.K_UP else -5)))
+                            if live_budget is None or live_budget>=math.prod(fit_size(w,h,*screen.get_size()))//4:
+                                live_budget=max(1,math.prod(fit_size(w,h,*screen.get_size()))//16)
+                        elif event.key==pygame.K_c:
+                            style.palette=PALETTES[(PALETTES.index(style.palette)+1)%len(PALETTES)]
+                        elif event.key in (pygame.K_LEFTBRACKET,pygame.K_RIGHTBRACKET,pygame.K_r):
+                            style.shaped=True
+                            if event.key==pygame.K_r:
+                                style.spin=not style.spin
+                            else:
+                                style.angle=(style.angle+(15 if event.key==pygame.K_RIGHTBRACKET else -15))%360
+                            if live_budget is None or live_budget>=math.prod(fit_size(w,h,*screen.get_size()))//4:
+                                live_budget=max(1,math.prod(fit_size(w,h,*screen.get_size()))//16)
+                        elif event.key==pygame.K_d:
+                            live_budget=budget
+                            style=DotStyle()
                         elif event.key==pygame.K_m:
                             muted=not muted
                         elif event.key in (pygame.K_PLUS,pygame.K_EQUALS,pygame.K_KP_PLUS,pygame.K_MINUS,pygame.K_KP_MINUS):
@@ -430,10 +628,16 @@ def dot_view(path,auto=True):
                         if index%8==0:
                             break
                 sw,sh=screen.get_size()
-                image=dot_surface(frame,w,h,sw,sh,cache)
+                fx_time=(pause_at if paused else time.monotonic())-start
+                draw_key=(sw,sh,index,live_budget,style.size,style.palette,style.angle,style.spin,style.shaped,
+                          int(fx_time*24) if style.spin else 0)
+                if draw_key!=prior_key:
+                    image=dot_surface(frame,w,h,sw,sh,cache,style,fx_time,live_budget)
+                    prior_key=draw_key
+                shown=math.prod(dot_grid(w,h,sw,sh,live_budget))
                 screen.fill((0,0,0))
                 screen.blit(image,image.get_rect(center=(sw//2,sh//2)))
-                label=font.render(f"{w*h:,} samples | {'AUTO' if auto else 'MANUAL'} | {'Finished' if done and not is_still else 'Paused' if paused else 'F11 fullscreen'}",True,(220,220,220),(0,0,0))
+                label=font.render(f"{shown:,} dots | Size {style.size}% | {style.palette} | {style.angle}° {'spin' if style.spin else ''}",True,(220,220,220),(0,0,0))
                 screen.blit(label,(8,8))
                 pygame.display.flip()
                 clock.tick(fps if not done else 20)
@@ -462,13 +666,40 @@ def test_dots():
     try:
         pygame.display.set_mode((64,48))
         frame=bytes([255,0,0,0,255,0])
-        result=dot_surface(frame,2,1,8,4,{})
+        result=dot_surface(frame,2,1,8,4,{},budget=2)
         assert result.get_size()==(8,4)
         assert result.get_at((2,2))[:3]==(255,0,0)
         assert result.get_at((6,2))[:3]==(0,255,0)
         assert result.get_at((0,0))[:3]==(0,0,0)
         result=dot_surface(frame,2,1,2,1,{})
         assert result.get_at((1,0))[:3]==(0,255,0)
+        assert dot_surface(frame,2,1,2,1,{},DotStyle(palette="mono")).get_at((0,0)).r > 0
+        tint=dot_surface(frame,2,1,2,1,{},DotStyle(palette="ice")).get_at((0,0))
+        assert tint.r<tint.g<tint.b
+        plain=bytes([255]*6)
+        spin=DotStyle(spin=True,shaped=True)
+        rgba=lambda surf:pygame.image.tobytes(surf,"RGB")
+        cache={}
+        before=dot_surface(plain,2,1,32,16,cache,spin,0,2)
+        after=dot_surface(plain,2,1,32,16,cache,spin,.25,2)
+        assert rgba(before)!=rgba(after) and len(cache)==1
+        assert rgba(before.subsurface((0,0,16,16)))!=rgba(before.subsurface((16,0,16,16)))
+        small=dot_surface(plain,2,1,32,16,{},DotStyle(size=25),0,2)
+        assert rgba(small).count(255)<rgba(before).count(255)
+        assert export_layout(4096,2160,8192,1)==(8192,4320,8192,4320)
+        try:
+            export_layout(1920,1080,50000,4,64*1024**2)
+        except ValueError as exc:
+            assert "memory" in str(exc)
+        else:
+            raise AssertionError("A clearly unsafe export should be refused")
+        with tempfile.TemporaryDirectory() as td:
+            high=pygame.Surface((4097,2049),depth=24)
+            high.fill((20,90,180))
+            high_png=Path(td)/"above-4k.png"
+            pygame.image.save(draw_dots(high,*high.get_size(),1,DotStyle(),0,{}),str(high_png))
+            with Image.open(high_png) as im:
+                assert im.size==(4097,2049) and im.getpixel((4096,2048))==(20,90,180)
     finally:
         pygame.display.quit()
 
@@ -490,6 +721,11 @@ def self_test():
         assert wav.stat().st_size>10000
         waveform=checked(frame_args(wav,False,16,8,10))
         assert len(waveform)>=16*8*3
+        export=Path(td)/"styled.mp4"
+        encode_video(p,export,True,True,17,9,3,10,DotStyle(palette="amber",spin=True,shaped=True))
+        assert probe(export)[:4]==(True,True,52,28)
+        frames=checked(frame_args(export,True,52,28,10))
+        assert len(frames)==52*28*3*10
         os.environ["SDL_AUDIODRIVER"]="dummy"
         pygame.mixer.init(frequency=44100,size=-16,channels=2)
         pygame.mixer.music.load(str(wav))
@@ -498,7 +734,7 @@ def self_test():
         pygame.mixer.music.stop()
         pygame.mixer.music.unload()
         pygame.mixer.quit()
-    print("ASCLI Media self-test passed (RGB, decoder, waveform, audio mixer).")
+    print("ASCLI Media self-test passed (dot effects, above-4K PNG, MP4 export, decoder, waveform, audio mixer).")
 
 def main():
     if "--self-test" in sys.argv:
@@ -516,9 +752,11 @@ def main():
             print("File not found.")
             continue
         try:
-            mode=choose("Mode",["auto","manual","terminal"],"auto")
+            mode=choose("Mode",["auto","manual","terminal","export"],"auto")
             if mode in ("auto","manual"):
                 dot_view(Path(path),mode=="auto")
+            elif mode=="export":
+                export_dots(Path(path))
             else:
                 opt=settings()
                 if not still(Path(path),opt):

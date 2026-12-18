@@ -1,4 +1,4 @@
-# ASCLI Media v2.1.0 — By Zuzify
+# ASCLI Media v2.2.0 — By Zuzify
 
 A Windows x64 dot-video player and console app for turning local images and videos into colorful text, with synchronized audio playback and audio-only waveforms.
 
@@ -17,6 +17,12 @@ Open [GitHub Releases](https://github.com/taithedev/ASCLI-Media/releases) and do
 - SPACE pause/resume, Q or Esc quit playback, M mute, + and - volume.
 - Audio is decoded to a temporary WAV before playback, so long videos require preparation time and disk space. Playback uses an elapsed-time clock and drops late frames. Exact A/V sync depends on device latency and source timestamps.
 - Windows Terminal is recommended. Supported formats depend on the bundled FFmpeg/Pillow decoders. Not all codecs or damaged/DRM-protected files are supported.
+
+## Dot controls and high-resolution export
+
+In graphical playback, **Left/Right** change density, **Up/Down** change dot diameter, **C** cycles source RGB, grayscale, ice and amber, **[ / ]** rotates each mark, **R** toggles spin, and **D** resets the effect. Spin changes the angles of individual marks in place with staggered phases and opposite directions. It does not rotate the frame. Size/angle controls make space to see the dots when starting at maximum display density; increase density again with Right or reset with D. Color still works when each dot is one screen pixel.
+
+Choose **export** to enter a dot column count independently of screen size. Row count follows the media aspect ratio, and cell size controls the output pixels per dot. Use one pixel per dot for maximum sample density or three or more to see shaped/spinning dots. Still images export as lossless PNG; videos and waveforms export as H.264 MP4 with audio when available. MP4 pads odd output edges by at most one pixel for player compatibility. MP4 color encoding is 4:2:0; use PNG for pixel-exact still colors. No preset dot-count maximum is imposed on export. RAM, disk, and the codec/format still impose real limits, and more dots cannot recover detail missing in the input. Existing output files are never overwritten.
 
 ## Build
 Python 3.12 x64 on Windows:
