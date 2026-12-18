@@ -1,0 +1,30 @@
+name: Test Windows preview
+on:
+  pull_request:
+    branches: [main]
+    paths: ['ascli.py', 'requirements.txt', '.github/workflows/preview.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install -r requirements.txt
+      - run: python ascli.py --self-test
+      - run: python -m PyInstaller --noconfirm --clean --onefile --console --name ASCLI-Media --collect-all imageio_ffmpeg ascli.py
+      - run: |
+          & .\dist\ASCLI-Media.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash dist\ASCLI-Media.exe -Algorithm SHA256 | Format-List | Out-File dist\SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ASCLI-Media-preview-win-x64
+          path: |
+            dist/ASCLI-Media.exe
+            dist/SHA256.txt
+          if-no-files-found: error
