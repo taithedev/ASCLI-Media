@@ -137,7 +137,7 @@ def probe(path):
 def frame_args(path, video, w,h,fps):
     if video:
         filters = f"fps={fps},scale={w}:{h}:flags=area"
-        select = ["-map","0:v:0","-vf",filters]
+        select = ["-map","0:V:0","-vf",filters]
     else:
         select = ["-filter_complex",f"[0:a:0]showwaves=s={w}x{h}:mode=line:r={fps}:colors=cyan,format=rgb24[v]","-map","[v]"]
     return ["-loglevel","error","-i",str(path),*select,"-an","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]
@@ -165,6 +165,12 @@ def read_frame(pipe, size):
         buf.extend(b)
     return bytes(buf) if len(buf)==size else None
 
+def export_ascii(path, text):
+    """Create a new text export; never replace an existing file."""
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(text)
+
+
 def still(path,opt):
     try:
         with Image.open(path) as im:
@@ -179,11 +185,14 @@ def still(path,opt):
             print(ESC+"2J"+ESC+"H"+render(data,w,h,opt))
             print(f"{w*h:,} visible cells | {w} x {h}")
             if choose("Export plain ASCII text",["y","n"],"n")=="y":
-                out = Path(input("Output .txt path: ").strip().strip('"'))
+                name = input("Output .txt path: ").strip().strip('"')
+                if not name:
+                    raise ValueError("Choose an output filename.")
+                out = Path(name)
                 if out.suffix.lower()!=".txt":
                     out = out.with_suffix(".txt")
                 ew,eh = dimensions(*im.size,opt["res"],False)
-                out.write_text(render(im.resize((ew,eh),Image.Resampling.LANCZOS).tobytes(),ew,eh,opt,False),encoding="utf-8")
+                export_ascii(out, render(im.resize((ew,eh),Image.Resampling.LANCZOS).tobytes(),ew,eh,opt,False))
                 print(f"Saved {out}")
             return True
     except (OSError,ValueError) as e:
@@ -705,6 +714,17 @@ def test_dots():
 
 def self_test():
     test_dots()
+    with tempfile.TemporaryDirectory() as td:
+        text_path=Path(td)/'export.txt'
+        export_ascii(text_path,'first')
+        try:
+            export_ascii(text_path,'second')
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('Existing ASCII export must be preserved')
+        assert text_path.read_text(encoding='utf-8')=='first'
+    assert '0:V:0' in frame_args('input.mp4',True,16,8,10)
     opt=dict(res=1000,mode="rgb",ramp=" .#",bright=1.0,contrast=1.0,fps=10,volume=0.2,loop=False)
     assert dimensions(1920,1080,1000,False)[0]*dimensions(1920,1080,1000,False)[1]<=1000
     assert render(bytes([0,0,0,255,255,255]),2,1,opt,False)==" #"
@@ -716,6 +736,13 @@ def self_test():
         assert (v,a,w,h)==(True,True,64,48)
         raw=checked(frame_args(p,True,16,8,10))
         assert len(raw)==16*8*3*10
+        cover=Path(td)/"cover.jpg"
+        covered=Path(td)/"covered.mp4"
+        checked(["-loglevel","error","-f","lavfi","-i","color=red:size=16x16","-frames:v","1","-threads","1",str(cover)])
+        checked(["-loglevel","error","-f","lavfi","-i","color=blue:size=32x24:rate=5:duration=1","-i",str(cover),"-map","0:v:0","-map","1:v:0","-c:v:0","mpeg4","-c:v:1","mjpeg","-disposition:v:1","attached_pic",str(covered)])
+        assert probe(covered)[:4]==(True,False,32,24)
+        motion=checked(frame_args(covered,True,16,8,5))
+        assert len(motion)==16*8*3*5 and motion[2]>150 and motion[0]<50
         wav=Path(td)/"a.wav"
         audio_file(p,wav)
         assert wav.stat().st_size>10000
